@@ -78,6 +78,77 @@ assert_eq "$RC" 0 "run without LD_LIBRARY_PATH"
 
 grep -q 'BUILD_SHARED_LIBS:BOOL=ON' "$CACHE" || fail "overlay cmake_options not applied"
 
+cat >"$TMP/p/project.smelt" <<'EOF2'
+project "p" {
+    version = "0.1.0";
+}
+
+dependency "greet" {
+    registry = "greet";
+    version = "1.0.0";
+    target = "greet";
+    cmake_options = ["-DBUILD_SHARED_LIBS=OFF"];
+}
+
+target "app" {
+    type = exe;
+    depends = ["greet"];
+}
+EOF2
+run_smelt build
+assert_eq "$RC" 0 "build with per-dependency cmake_options"
+grep -q 'BUILD_SHARED_LIBS:BOOL=OFF' "$CACHE" || fail "dependency cmake_options did not override the overlay"
+
+mkdir -p "$TMP/reg/packages/plain/1.0.0"
+cat >"$TMP/reg/packages/plain/1.0.0/source.smelt" <<EOF2
+source "plain" {
+  git = "file://$TMP/up";
+  commit = "$UP";
+}
+EOF2
+cat >"$TMP/reg/packages/plain/1.0.0/overlay.smelt" <<'EOF2'
+project "plain" {
+  version = "1.0.0";
+}
+EOF2
+(cd "$TMP/reg" && git add -A && git -c user.name=t -c user.email=t@t commit -qm plain)
+mkdir -p "$TMP/q"
+cat >"$TMP/q/project.smelt" <<'EOF2'
+project "q" {
+    version = "0.1.0";
+}
+
+dependency "plain" {
+    registry = "plain";
+    version = "1.0.0";
+    cmake_options = ["-DX=ON"];
+}
+EOF2
+cd "$TMP/q"
+run_smelt fetch
+assert_eq "$RC" 0 "fetch plain registry package"
+run_smelt build
+[ "$RC" -ne 0 ] || fail "cmake_options accepted for non-cmake registry package"
+assert_contains "$(cat "$TMP/out")" "is not a CMake build" "non-cmake message"
+cd "$TMP/p"
+cat >"$TMP/p/project.smelt" <<'EOF2'
+project "p" {
+    version = "0.1.0";
+}
+
+dependency "greet" {
+    registry = "greet";
+    version = "1.0.0";
+    target = "greet";
+    cmake_options = ["-DBUILD_SHARED_LIBS=OFF"];
+}
+
+target "app" {
+    type = exe;
+    depends = ["greet"];
+}
+EOF2
+
 cat >"$TMP/reg/packages/greet/1.0.0/overlay.smelt" <<'EOF2'
 project "greet" {
   version = "1.0.0";

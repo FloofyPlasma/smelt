@@ -206,7 +206,17 @@ private:
       if (overlay->project.build) {
         if (const auto it = byDir_.find(root); it != byDir_.end())
           return it->second;
-        return loadRegistryCMake(dep, root, overlay->project.cmakeOptions);
+        auto options = overlay->project.cmakeOptions;
+        options.insert(options.end(), dep.cmakeOptions.begin(),
+                       dep.cmakeOptions.end());
+        return loadRegistryCMake(dep, root, options);
+      }
+      if (!dep.cmakeOptions.empty()) {
+        diags_.error(
+            dep.loc,
+            "dependency '" + dep.name +
+                "' sets cmake_options, but its overlay is not a CMake build");
+        return std::nullopt;
       }
     }
 
@@ -279,7 +289,8 @@ private:
       }
     }
     t.link = splitWords(libs);
-    return pushSystemPackage(dep, "pkg-config:" + dep.name, version, std::move(t));
+    return pushSystemPackage(dep, "pkg-config:" + dep.name, version,
+                             std::move(t));
   }
 
   auto pushSystemPackage(const DependencyInfo &dep, const std::string &label,
@@ -349,13 +360,17 @@ private:
     const fs::path log = work / "build.log";
     fs::create_directories(work, ec);
     if (ec) {
-      diags_.error(dep.loc, "cannot create '" + work.string() + "': " +
-                                ec.message());
+      diags_.error(dep.loc,
+                   "cannot create '" + work.string() + "': " + ec.message());
       return std::nullopt;
     }
 
     std::vector<std::string> configure = {
-        "cmake", "-S", src.string(), "-B", tree.string(),
+        "cmake",
+        "-S",
+        src.string(),
+        "-B",
+        tree.string(),
         "-DCMAKE_INSTALL_PREFIX=" + prefix.string(),
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_C_COMPILER=clang",
@@ -393,14 +408,16 @@ private:
                        fs::exists(libDir / (base + ".so"), ec) ||
                        fs::exists(libDir / (base + ".dylib"), ec);
     if (!found) {
-      diags_.error(dep.loc, "dependency '" + dep.name + "': cmake installed no " +
-                                base + " in '" + libDir.string() +
+      diags_.error(dep.loc, "dependency '" + dep.name +
+                                "': cmake installed no " + base + " in '" +
+                                libDir.string() +
                                 "' (set 'target' to the library name)");
       return std::nullopt;
     }
 
     TargetInfo t;
     t.systemIncludes.push_back((prefix / "include").string());
+    // rpath lets shared libraries load at run time without LD_LIBRARY_PATH.
     t.link = {"-L" + libDir.string(), "-Wl,-rpath," + libDir.string(),
               "-l" + libName};
     return pushSystemPackage(dep, "cmake:" + dep.name, "cmake", std::move(t));

@@ -45,8 +45,11 @@ auto dependencySourceError(const DependencyInfo &info) -> std::string {
                       int(info.cmake.has_value());
 
   if (sources != 1)
-    return who +
-           " needs exactly one of 'path', 'git', 'registry', 'find', or 'cmake'";
+    return who + " needs exactly one of 'path', 'git', 'registry', 'find', or "
+                 "'cmake'";
+
+  if (!info.cmakeOptions.empty() && !info.registry)
+    return who + ": 'cmake_options' only applies to registry packages";
 
   if (info.cmake) {
     if (info.cmake->empty())
@@ -111,8 +114,7 @@ public:
     m.targets = checkTargets(file.targets);
     checkDependencies(m.targets, m.dependencies);
     if (m.project.build && !m.targets.empty())
-      error(m.project.loc,
-            "build = \"cmake\" cannot be combined with targets");
+      error(m.project.loc, "build = \"cmake\" cannot be combined with targets");
 
     if (diags_.hasErrors())
       return std::nullopt;
@@ -235,8 +237,8 @@ private:
         if (auto v = asStringList(a)) {
           for (const auto &opt : *v) {
             if (opt.rfind("-D", 0) != 0)
-              error(a.value.loc, "cmake_options must start with -D, found '" +
-                                     opt + "'");
+              error(a.value.loc,
+                    "cmake_options must start with -D, found '" + opt + "'");
           }
           p.cmakeOptions = std::move(*v);
         }
@@ -468,6 +470,15 @@ private:
         } else if (a.key == "cmake") {
           if (auto s = asString(a))
             info.cmake = *s;
+        } else if (a.key == "cmake_options") {
+          if (auto v = asStringList(a)) {
+            for (const auto &opt : *v) {
+              if (opt.rfind("-D", 0) != 0)
+                error(a.value.loc,
+                      "cmake_options must start with -D, found '" + opt + "'");
+            }
+            info.cmakeOptions = std::move(*v);
+          }
         } else if (a.key == "find") {
           if (auto names = checkFind(a))
             info.pkgConfig = std::move(*names);

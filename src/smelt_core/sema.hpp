@@ -75,6 +75,7 @@ struct DependencyInfo {
   std::optional<std::string> target;
   std::vector<std::string> pkgConfig;
   std::optional<std::string> cmake;
+  std::vector<std::string> cmakeOptions;
 };
 
 struct Model {
