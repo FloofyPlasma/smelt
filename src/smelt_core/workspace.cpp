@@ -113,6 +113,12 @@ private:
     if (!model)
       return std::nullopt;
 
+    if (model->project.build) {
+      diags_.error(model->project.loc,
+                   "build = \"cmake\" is only supported for registry packages");
+      return std::nullopt;
+    }
+
     if (!packages.empty() && model->project.stdModule) {
       diags_.error(model->project.loc,
                    "std_module may only be set in the root project");
@@ -150,8 +156,9 @@ private:
         packages[index].model.dependencies;
     for (const auto &dep : decls) {
       diags_.setFile(display);
-      const auto child = dep.pkgConfig.empty() ? loadDependency(dep, root)
-                                               : loadPkgConfig(dep);
+      const auto child = !dep.pkgConfig.empty() ? loadPkgConfig(dep)
+                         : dep.cmake            ? loadCMake(dep, root)
+                                                : loadDependency(dep, root);
       if (!child)
         return std::nullopt;
       packages[index].deps[dep.name] = *child;
@@ -190,6 +197,17 @@ private:
       }
       root = fs::canonical(dir);
       file = root / "project.smelt";
+    }
+
+    if (dep.registry) {
+      const auto overlay = loadModel(file, diags_);
+      if (!overlay)
+        return std::nullopt;
+      if (overlay->project.build) {
+        if (const auto it = byDir_.find(root); it != byDir_.end())
+          return it->second;
+        return loadRegistryCMake(dep, root, overlay->project.cmakeOptions);
+      }
     }
 
     if (std::find(stack_.begin(), stack_.end(), root) != stack_.end()) {
@@ -261,10 +279,20 @@ private:
       }
     }
     t.link = splitWords(libs);
+    return pushSystemPackage(dep, "pkg-config:" + dep.name, version, std::move(t));
+  }
+
+  auto pushSystemPackage(const DependencyInfo &dep, const std::string &label,
+                         const std::string &version, TargetInfo t)
+      -> std::size_t {
+    t.loc = dep.loc;
+    t.name = dep.name;
+    t.type = TargetType::System;
+    t.exported = true;
 
     ProjectInfo info;
     info.loc = dep.loc;
-    info.name = "pkg-config:" + dep.name;
+    info.name = label;
     info.version = version;
 
     Package pkg;
@@ -272,6 +300,110 @@ private:
     pkg.model.targets.push_back(std::move(t));
     packages.push_back(std::move(pkg));
     return packages.size() - 1;
+  }
+
+  auto loadCMake(const DependencyInfo &dep, const fs::path &parentRoot)
+      -> std::optional<std::size_t> {
+    std::error_code ec;
+    const fs::path src = fs::weakly_canonical(parentRoot / *dep.cmake, ec);
+    return buildCMake(dep, src, dep.name, {});
+  }
+
+  auto loadRegistryCMake(const DependencyInfo &dep, const fs::path &checkout,
+                         const std::vector<std::string> &options)
+      -> std::optional<std::size_t> {
+    const auto it = lock_.entries.find(dep.name);
+    if (it == lock_.entries.end()) {
+      diags_.error(dep.loc, "dependency '" + dep.name +
+                                "' is not in smelt.lock; run 'smelt fetch'");
+      return std::nullopt;
+    }
+    const std::string buildName =
+        dep.name + "-" + it->second.commit.substr(0, 12);
+    const auto index = buildCMake(dep, checkout, buildName, options);
+    if (index)
+      byDir_[checkout] = *index;
+    return index;
+  }
+
+  auto buildCMake(const DependencyInfo &dep, const fs::path &src,
+                  const std::string &buildName,
+                  const std::vector<std::string> &options)
+      -> std::optional<std::size_t> {
+    if (!smelt::findOnPath("cmake")) {
+      diags_.error(dep.loc, "required tool 'cmake' not found on PATH");
+      return std::nullopt;
+    }
+
+    std::error_code ec;
+    if (!fs::exists(src / "CMakeLists.txt", ec)) {
+      diags_.error(dep.loc, "dependency '" + dep.name +
+                                "': no CMakeLists.txt in '" + src.string() +
+                                "'");
+      return std::nullopt;
+    }
+
+    const fs::path work = rootDir_ / "build" / "cmake" / buildName;
+    const fs::path tree = work / "tree";
+    const fs::path prefix = work / "prefix";
+    const fs::path log = work / "build.log";
+    fs::create_directories(work, ec);
+    if (ec) {
+      diags_.error(dep.loc, "cannot create '" + work.string() + "': " +
+                                ec.message());
+      return std::nullopt;
+    }
+
+    std::vector<std::string> configure = {
+        "cmake", "-S", src.string(), "-B", tree.string(),
+        "-DCMAKE_INSTALL_PREFIX=" + prefix.string(),
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_C_COMPILER=clang",
+        "-DCMAKE_CXX_COMPILER=clang++",
+    };
+    configure.insert(configure.end(), options.begin(), options.end());
+
+    struct Step {
+      const char *label;
+      std::vector<std::string> argv;
+    };
+    const std::vector<Step> steps = {
+        {"configure", configure},
+        {"build", {"cmake", "--build", tree.string(), "--parallel"}},
+        {"install", {"cmake", "--install", tree.string()}},
+    };
+    std::cout << dep.name << ": cmake " << src.string() << " -> "
+              << prefix.string() << " (log: " << log.string() << ")\n";
+    for (const auto &step : steps) {
+      std::cout << dep.name << ": cmake " << step.label << "...\n"
+                << std::flush;
+      if (smelt::runProcessLogged(step.argv, log.string()) != 0) {
+        diags_.error(dep.loc, "cmake " + std::string(step.label) +
+                                  " failed for '" + dep.name + "'; see " +
+                                  log.string());
+        return std::nullopt;
+      }
+    }
+    std::cout << dep.name << ": cmake done\n";
+
+    const std::string libName = dep.target.value_or(dep.name);
+    const fs::path libDir = prefix / "lib";
+    const std::string base = "lib" + libName;
+    const bool found = fs::exists(libDir / (base + ".a"), ec) ||
+                       fs::exists(libDir / (base + ".so"), ec) ||
+                       fs::exists(libDir / (base + ".dylib"), ec);
+    if (!found) {
+      diags_.error(dep.loc, "dependency '" + dep.name + "': cmake installed no " +
+                                base + " in '" + libDir.string() +
+                                "' (set 'target' to the library name)");
+      return std::nullopt;
+    }
+
+    TargetInfo t;
+    t.systemIncludes.push_back((prefix / "include").string());
+    t.link = {"-L" + libDir.string(), "-Wl,-rpath," + libDir.string(),
+              "-l" + libName};
+    return pushSystemPackage(dep, "cmake:" + dep.name, "cmake", std::move(t));
   }
 
   auto lockedCheckout(const DependencyInfo &dep, fs::path &root) -> bool {
@@ -372,6 +504,8 @@ private:
       diags_.error(dep.loc, "dependency '" + dep.name + "' exports no targets");
       return false;
     }
+    if (isSystemPackage(child))
+      return true;
     if (dep.target)
       return exportedNode(child, *dep.target, dep.loc).has_value();
     return true;
@@ -409,6 +543,11 @@ private:
     return ok;
   }
 
+  auto isSystemPackage(std::size_t index) const -> bool {
+    const auto &targets = packages[index].model.targets;
+    return targets.size() == 1 && targets.front().type == TargetType::System;
+  }
+
   auto resolveName(std::size_t index, const NameRef &ref)
       -> std::optional<NodeKey> {
     const Package &pkg = packages[index];
@@ -421,9 +560,10 @@ private:
       const DependencyInfo *dep = findDependency(pkg.model, ref.name);
       if (!dep)
         return std::nullopt;
+      if (const std::size_t child = pkg.deps.at(ref.name);
+          isSystemPackage(child))
+        return NodeKey{child, packages[child].model.targets.front().name};
       if (!dep->target) {
-        if (!dep->pkgConfig.empty())
-          return NodeKey{pkg.deps.at(ref.name), ref.name};
         diags_.error(ref.loc, "dependency '" + ref.name +
                                   "' selects no target; write '" + ref.name +
                                   ".<target>'");

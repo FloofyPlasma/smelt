@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <system_error>
 #include <string_view>
 #include <vector>
 
@@ -253,6 +254,15 @@ auto scanModules(const std::vector<ScanUnit> &units, const fs::path &dbFile,
                  std::map<std::string, ScanRule> &byOutput, std::string &err)
     -> bool {
   byOutput.clear();
+  for (const ScanUnit &u : units) {
+    std::error_code ec;
+    fs::create_directories(u.output.parent_path(), ec);
+    if (ec) {
+      err = "cannot create " + u.output.parent_path().string() + ": " +
+            ec.message();
+      return false;
+    }
+  }
   if (!writeDatabase(dbFile, units)) {
     err = "cannot write " + dbFile.string();
     return false;

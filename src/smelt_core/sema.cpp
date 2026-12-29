@@ -41,10 +41,21 @@ auto dependencySourceError(const DependencyInfo &info) -> std::string {
   const std::string who = "dependency '" + info.name + "'";
   const int sources = int(!info.path.empty()) + int(info.git.has_value()) +
                       int(info.registry.has_value()) +
-                      int(!info.pkgConfig.empty());
+                      int(!info.pkgConfig.empty()) +
+                      int(info.cmake.has_value());
 
   if (sources != 1)
-    return who + " needs exactly one of 'path', 'git', 'registry', or 'find'";
+    return who +
+           " needs exactly one of 'path', 'git', 'registry', 'find', or 'cmake'";
+
+  if (info.cmake) {
+    if (info.cmake->empty())
+      return who + ": 'cmake' path must not be empty";
+    if (info.tag || info.commit || info.version)
+      return who +
+             ": 'cmake' cannot be combined with 'tag', 'commit', or 'version'";
+    return {};
+  }
 
   if (!info.pkgConfig.empty()) {
     if (info.tag || info.commit || info.version)
@@ -99,6 +110,9 @@ public:
     m.dependencies = checkDependencyDecls(file.dependencies);
     m.targets = checkTargets(file.targets);
     checkDependencies(m.targets, m.dependencies);
+    if (m.project.build && !m.targets.empty())
+      error(m.project.loc,
+            "build = \"cmake\" cannot be combined with targets");
 
     if (diags_.hasErrors())
       return std::nullopt;
@@ -210,6 +224,22 @@ private:
       } else if (a.key == "std_module") {
         if (auto b = asBool(a))
           p.stdModule = *b;
+      } else if (a.key == "build") {
+        if (auto v = asString(a)) {
+          if (*v == "cmake")
+            p.build = *v;
+          else
+            error(a.value.loc, "build must be \"cmake\"");
+        }
+      } else if (a.key == "cmake_options") {
+        if (auto v = asStringList(a)) {
+          for (const auto &opt : *v) {
+            if (opt.rfind("-D", 0) != 0)
+              error(a.value.loc, "cmake_options must start with -D, found '" +
+                                     opt + "'");
+          }
+          p.cmakeOptions = std::move(*v);
+        }
       } else {
         unknownKey(a, "project");
       }
@@ -217,6 +247,8 @@ private:
 
     if (p.stdModule && (!p.cxxStd || *p.cxxStd < 23))
       error(decl.loc, "std_module needs cxx_std = 23 or newer");
+    if (!p.cmakeOptions.empty() && !p.build)
+      error(decl.loc, "cmake_options needs build = \"cmake\"");
 
     return p;
   }
@@ -433,6 +465,9 @@ private:
         } else if (a.key == "target") {
           if (auto s = asString(a))
             info.target = *s;
+        } else if (a.key == "cmake") {
+          if (auto s = asString(a))
+            info.cmake = *s;
         } else if (a.key == "find") {
           if (auto names = checkFind(a))
             info.pkgConfig = std::move(*names);

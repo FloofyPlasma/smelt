@@ -18,6 +18,8 @@ struct ProjectInfo {
   std::optional<int> cxxStd;
   std::optional<int> cStd;
   bool stdModule = false;
+  std::optional<std::string> build;
+  std::vector<std::string> cmakeOptions;
 };
 
 struct ProfileInfo {
@@ -72,6 +74,7 @@ struct DependencyInfo {
   std::optional<std::string> version;
   std::optional<std::string> target;
   std::vector<std::string> pkgConfig;
+  std::optional<std::string> cmake;
 };
 
 struct Model {
